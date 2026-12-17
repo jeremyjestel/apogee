@@ -42,6 +42,7 @@ class TelemetryCatalog:
     entity_items: tuple
     axes: dict
     views: tuple[TelemetryView, ...]
+    metadata: tuple[TelemetryView, ...] = ()
 
 
 def _values(series, source_type):
@@ -90,6 +91,7 @@ def build_telemetry_catalog(result):
         coordinates[key] = values
 
     views = []
+    metadata = []
     used_paths = set()
     for collection_name, source_type in (
         ("vectors", VECTOR_SOURCE),
@@ -108,7 +110,8 @@ def build_telemetry_catalog(result):
                 )
             axis = axes[series.axis_key]
             series_values = _values(series, source_type)
-            if len(series_values) != len(coordinates[axis.key]):
+            is_static = bool(getattr(series, "is_static", False))
+            if len(series_values) != (1 if is_static else len(coordinates[axis.key])):
                 raise ValueError(
                     f"Telemetry {series.system}/{series.key} does not match {axis.key}"
                 )
@@ -117,7 +120,7 @@ def build_telemetry_catalog(result):
                 raise ValueError(f"Duplicate telemetry path: {path}")
             used_paths.add(path)
             if series_values.size:
-                views.append(
+                (metadata if is_static else views).append(
                     TelemetryView(
                         item=series,
                         entity=entity,
@@ -129,7 +132,7 @@ def build_telemetry_catalog(result):
                     )
                 )
 
-    return TelemetryCatalog(entity_items, axes, tuple(views))
+    return TelemetryCatalog(entity_items, axes, tuple(views), tuple(metadata))
 
 
 def as_telemetry_catalog(value):

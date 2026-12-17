@@ -399,8 +399,10 @@ def test_logged_radar_maps_and_state_share_the_simulation_timeline():
         assert series.axis_key == timeline.key
         assert len(series.values) == len(timeline.values)
         assert np.isfinite(series.values).all()
-    assert scalar_fields["index:0/params/pw_us"].values == pytest.approx([100.0] * 3)
-    assert scalar_fields["index:0/params/pri_us"].values == pytest.approx([1_000.0] * 3)
+    assert scalar_fields["index:0/params/pulse_width_us"].is_static
+    assert scalar_fields["index:0/params/pulse_width_us"].values == pytest.approx([100.0])
+    assert scalar_fields["index:0/params/pri_us"].is_static
+    assert scalar_fields["index:0/params/pri_us"].values == pytest.approx([1_000.0])
     assert not result.grid_series
 
 

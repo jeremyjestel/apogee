@@ -1,5 +1,6 @@
 #include "logging/logging.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -12,6 +13,55 @@ namespace apogee
 	namespace
 	{
 		constexpr double missing = std::numeric_limits<double>::quiet_NaN();
+
+		bool same_value(double a, double b)
+		{
+			return a == b || (std::isnan(a) && std::isnan(b));
+		}
+
+		bool same_value(const Vec3 &a, const Vec3 &b)
+		{
+			return same_value(a.x(), b.x()) && same_value(a.y(), b.y()) && same_value(a.z(), b.z());
+		}
+
+		bool same_value(const std::string &a, const std::string &b) { return a == b; }
+
+		bool same_value(const ArraySample &a, const ArraySample &b)
+		{
+			return a.rows == b.rows && a.columns == b.columns && a.values.size() == b.values.size() &&
+				std::equal(a.values.begin(), a.values.end(), b.values.begin(), [](Complex x, Complex y)
+					{ return same_value(x.real(), y.real()) && same_value(x.imag(), y.imag()); });
+		}
+
+		template <typename T> bool same_value(const std::optional<T> &a, const std::optional<T> &b)
+		{
+			return a.has_value() == b.has_value() && (!a || same_value(*a, *b));
+		}
+
+		template <typename Series, typename Value>
+		void append_sample(Series &series, Value value, std::size_t previous_count)
+		{
+			if (series.is_static)
+			{
+				if (series.values.empty()) { series.values.push_back(std::move(value)); return; }
+				if (same_value(series.values.front(), value)) return;
+				// A change or disappearance restores the exact preceding timeline.
+				series.values.resize(previous_count, series.values.front());
+				series.is_static = false;
+			}
+			series.values.push_back(std::move(value));
+		}
+
+		bool configuration_field(const std::string &system, const std::string &key)
+		{
+			if (key.starts_with("params/") || key.find("/params/") != std::string::npos ||
+				key.ends_with("/name")) return true;
+			if (system != "entity") return false;
+			static const std::unordered_set<std::string> configuration{
+				"id", "key", "display_name", "type", "team", "motion_type", "mass", "drag_coeff",
+				"area_m2", "radar_signature_dbsm", "blast_radius", "size_radius" };
+			return configuration.contains(key);
+		}
 
 		template <typename T> struct IsVector : std::false_type {};
 		template <typename T, typename A> struct IsVector<std::vector<T, A>> : std::true_type {};
@@ -215,32 +265,33 @@ namespace apogee
 			}
 			const Presentation presentation{ .group = f.group };
 			Series series{ .kind = sample.value.index() };
+			const bool is_static = count == 0 && configuration_field(f.system, f.key);
 			switch (series.kind)
 			{
 			case 0:
 				series.index = result_.scalars.size();
 				result_.scalars.push_back(ScalarSeries{ .entity_id = f.entity_id, .system = f.system,
 					.key = f.key, .name = f.name, .unit = f.unit, .axis_key = "simulation_time",
-					.values = std::vector<double>(count, missing), .presentation = presentation });
+					.values = std::vector<double>(count, missing), .presentation = presentation, .is_static = is_static });
 				break;
 			case 1:
 				series.index = result_.vectors.size();
 				result_.vectors.push_back(VectorSeries3{ .entity_id = f.entity_id, .system = f.system,
 					.key = f.key, .name = f.name, .unit = f.unit, .frame = f.frame,
 					.axis_key = "simulation_time", .values = std::vector<Vec3>(count, Vec3::Constant(missing)),
-					.presentation = presentation });
+					.presentation = presentation, .is_static = is_static });
 				break;
 			case 2:
 				series.index = result_.texts.size();
 				result_.texts.push_back(TextSeries{ .entity_id = f.entity_id, .system = f.system,
 					.key = f.key, .name = f.name, .unit = f.unit, .axis_key = "simulation_time",
-					.values = std::vector<std::optional<std::string>>(count), .presentation = presentation });
+					.values = std::vector<std::optional<std::string>>(count), .presentation = presentation, .is_static = is_static });
 				break;
 			case 3:
 				series.index = result_.arrays.size();
 				result_.arrays.push_back(ArraySeries{ .entity_id = f.entity_id, .system = f.system,
 					.key = f.key, .name = f.name, .unit = f.unit, .axis_key = "simulation_time",
-					.values = std::vector<std::optional<ArraySample>>(count), .presentation = presentation });
+					.values = std::vector<std::optional<ArraySample>>(count), .presentation = presentation, .is_static = is_static });
 				break;
 			}
 			series_.emplace(key, series);
@@ -255,28 +306,30 @@ namespace apogee
 		auto samples = capture(entities);
 		register_entities(entities);
 		register_fields(samples);
-		times.push_back(time_s);
+		std::unordered_map<std::string, Sample *> present;
+		for (Sample &sample : samples) present.emplace(identity(sample.field), &sample);
+		const std::size_t previous_count = times.size();
 		for (const auto &[key, series] : series_)
 		{
+			const auto match = present.find(key);
+			Sample *sample = match == present.end() ? nullptr : match->second;
 			switch (series.kind)
 			{
-			case 0: result_.scalars[series.index].values.push_back(missing); break;
-			case 1: result_.vectors[series.index].values.push_back(Vec3::Constant(missing)); break;
-			case 2: result_.texts[series.index].values.push_back(std::nullopt); break;
-			case 3: result_.arrays[series.index].values.push_back(std::nullopt); break;
+			case 0:
+				append_sample(result_.scalars[series.index], sample ? std::get<double>(sample->value) : missing, previous_count);
+				break;
+			case 1:
+				append_sample(result_.vectors[series.index], sample ? std::get<Vec3>(sample->value) : Vec3(Vec3::Constant(missing)), previous_count);
+				break;
+			case 2:
+				append_sample(result_.texts[series.index], sample ? std::optional<std::string>(std::move(std::get<std::string>(sample->value))) : std::nullopt, previous_count);
+				break;
+			case 3:
+				append_sample(result_.arrays[series.index], sample ? std::optional<ArraySample>(std::move(std::get<ArraySample>(sample->value))) : std::nullopt, previous_count);
+				break;
 			}
 		}
-		for (Sample &sample : samples)
-		{
-			const Series series = series_.at(identity(sample.field));
-			switch (series.kind)
-			{
-			case 0: result_.scalars[series.index].values.back() = std::get<double>(sample.value); break;
-			case 1: result_.vectors[series.index].values.back() = std::get<Vec3>(sample.value); break;
-			case 2: result_.texts[series.index].values.back() = std::move(std::get<std::string>(sample.value)); break;
-			case 3: result_.arrays[series.index].values.back() = std::move(std::get<ArraySample>(sample.value)); break;
-			}
-		}
+		times.push_back(time_s);
 	}
 
 } // namespace apogee

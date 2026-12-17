@@ -282,6 +282,11 @@ def _log_result(result, recording, blueprint=None):
         blueprint = build_blueprint(catalog)
 
     _log_scenario(recording, catalog)
+    for view in catalog.metadata:
+        value_key = {
+            SCALAR_SOURCE: "numeric_value", VECTOR_SOURCE: "vector_value", TEXT_SOURCE: "text_value",
+        }[view.source_type]
+        _log_series_metadata(recording, view, **{value_key: view.values.tolist()})
     for view in catalog.views:
         VIEW_LOGGERS[view.source_type](recording, view)
 

@@ -48,6 +48,7 @@ namespace apogee
 		std::string axis_key;
 		std::vector<double> values;
 		Presentation presentation;
+		bool is_static = false; // A singleton configuration value valid for the complete run.
 	};
 
 	// A static one-dimensional analysis curve owns its coordinate axis directly.
@@ -97,6 +98,7 @@ namespace apogee
 		std::string axis_key;
 		std::vector<Vec3> values;
 		Presentation presentation;
+		bool is_static = false;
 	};
 
 	// Text and variable-size arrays share the simulation axis with numeric series.
@@ -111,6 +113,7 @@ namespace apogee
 		std::string axis_key;
 		std::vector<std::optional<std::string>> values;
 		Presentation presentation;
+		bool is_static = false;
 	};
 
 	// Each sample owns its shape and row-major values, retaining complex data.
@@ -131,6 +134,7 @@ namespace apogee
 		std::string axis_key;
 		std::vector<std::optional<ArraySample>> values;
 		Presentation presentation;
+		bool is_static = false;
 	};
 
 	// A time-indexed row-major scalar field. Each frame contains rows * columns

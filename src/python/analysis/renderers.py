@@ -317,6 +317,7 @@ class ArraySeriesWidget(FigureWidget):
         self.time_control = TimeControl(product.axes[0], self._show_frame)
         self.layout().insertWidget(1, self.time_control)
         self.component.currentTextChanged.connect(self._change_component)
+        self.time_control.setVisible(not product.is_static)
         self.time_control._set_index(0)
 
     def _change_component(self, _component):
@@ -354,8 +355,9 @@ class ArraySeriesWidget(FigureWidget):
                 self.plot.set_ylim(*previous_limits[1])
         self.enable_navigation(self.plot)
         unit = self.product.axes[0].unit
+        frame_label = "Configuration" if self.product.is_static else f"{time_value:g}{f' {unit}' if unit else ''}"
         self.plot.set_title(
-            f"{self.product.name} — {time_value:g}{f' {unit}' if unit else ''}"
+            f"{self.product.name} — {frame_label}"
             f" ({self.component.currentText()})"
         )
         self.canvas.draw_idle()

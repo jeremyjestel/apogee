@@ -1,5 +1,6 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/complex.h>
+#include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
 #include <algorithm>
@@ -363,6 +364,7 @@ namespace apogee
 			.def_readwrite("unit", &ScalarSeries::unit)
 			.def_readwrite("axis_key", &ScalarSeries::axis_key)
 			.def_readwrite("values", &ScalarSeries::values)
+			.def_readwrite("is_static", &ScalarSeries::is_static)
 			.def_readwrite("presentation", &ScalarSeries::presentation);
 
 		py::class_<Curve1D>(m, "Curve1D")
@@ -403,6 +405,7 @@ namespace apogee
 			.def_readwrite("frame", &VectorSeries3::frame)
 			.def_readwrite("axis_key", &VectorSeries3::axis_key)
 			.def_readwrite("values", &VectorSeries3::values)
+			.def_readwrite("is_static", &VectorSeries3::is_static)
 			.def_readwrite("presentation", &VectorSeries3::presentation);
 
 		py::class_<TextSeries>(m, "TextSeries")
@@ -414,13 +417,25 @@ namespace apogee
 			.def_readwrite("unit", &TextSeries::unit)
 			.def_readwrite("axis_key", &TextSeries::axis_key)
 			.def_readwrite("values", &TextSeries::values)
+			.def_readwrite("is_static", &TextSeries::is_static)
 			.def_readwrite("presentation", &TextSeries::presentation);
 
 		py::class_<ArraySample>(m, "ArraySample")
 			.def(py::init<>())
 			.def_readwrite("rows", &ArraySample::rows)
 			.def_readwrite("columns", &ArraySample::columns)
-			.def_readwrite("values", &ArraySample::values);
+			.def_readwrite("values", &ArraySample::values)
+			.def("to_numpy", [](const ArraySample &sample)
+			{
+				if ((sample.columns && sample.rows > sample.values.size() / sample.columns) ||
+					sample.rows * sample.columns != sample.values.size())
+					throw py::value_error("Array sample dimensions do not match values");
+				py::array_t<Complex> values({ static_cast<py::ssize_t>(sample.rows),
+					static_cast<py::ssize_t>(sample.columns) });
+				std::copy(sample.values.begin(), sample.values.end(), values.mutable_data());
+				values.attr("setflags")(false);
+				return values;
+			}, "Copy one frame directly into a read-only NumPy array.");
 
 		py::class_<ArraySeries>(m, "ArraySeries")
 			.def(py::init<>())
@@ -431,6 +446,7 @@ namespace apogee
 			.def_readwrite("unit", &ArraySeries::unit)
 			.def_readwrite("axis_key", &ArraySeries::axis_key)
 			.def_readwrite("values", &ArraySeries::values)
+			.def_readwrite("is_static", &ArraySeries::is_static)
 			.def_readwrite("presentation", &ArraySeries::presentation);
 
 		py::class_<GridSeries2D>(m, "GridSeries2D")

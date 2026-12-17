@@ -22,12 +22,27 @@ values. It reads state without running models or changing their calculations.
 | Text | `texts` | Analysis table and Rerun text log |
 | Matrix or numeric list | `arrays` | Raw array inspector with time controls |
 
-All histories share `simulation_time`. Booleans and enums retain their numeric
+Timeline histories share `simulation_time`. Booleans and enums retain their numeric
 values. Missing numeric/vector samples are NaN; missing text/array samples are
 `None`. An empty string or array remains a present sample. Arrays retain their
 own dimensions and row-major complex values at every timestep, so empty and
 resized matrices are valid. The inspector offers real, imaginary, and magnitude
 views without modifying the saved data or assuming radar axes.
+
+Configuration series use `is_static = true` and one owned sample while they remain
+unchanged and present throughout the run. This includes entity identity/physical
+settings, component names, and fields under a `params` path segment. If a value
+changes or disappears, the logger restores its complete timeline, including the
+preceding constant values and any missing samples. Fields first appearing after
+the first timestep keep missing padding and a full timeline. Flat runtime state
+still keeps its history for playback.
+
+Static numbers/text appear in entity descriptions and Rerun metadata instead of
+timeline plots. Static arrays have one configuration frame. Time-indexed maps
+keep every frame because their inspectors expose time controls. Native array
+frames convert directly to NumPy only when selected, with one converted frame
+cached per series. Completed native results must not be mutated while their
+catalog is in use; Python-owned inputs are copied when the catalog is built.
 
 Entity IDs identify histories independently of list order. Named components use
 their unique, stable names within the owning collection; unnamed components use

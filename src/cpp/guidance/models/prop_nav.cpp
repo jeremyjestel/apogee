@@ -13,7 +13,7 @@ namespace apogee
 		if (range_squared == 0.0) return Vec3::Zero();
 
 		const Vec3 relative_velocity = target.kinematics.vel_mps - entity.kinematics.vel_mps;
-		const Vec3 r_hat = relative_position / std::sqrt(range_squared);
+		const Vec3 r_hat = relative_position / relative_position.norm();
 		const double closing_velocity = -relative_velocity.dot(r_hat);
 		const Vec3 angular_rate = relative_position.cross(relative_velocity) / range_squared;
         double N = 3.0;

@@ -157,9 +157,57 @@ namespace
 		check(result.axes[0].values == std::vector<double>{ 0, 0.5, 1, 1.5 },
 			"Every logged snapshot must share one global simulation timeline.");
 		const auto aligned = [&](const auto &series)
-			{ return std::all_of(series.begin(), series.end(), [](const auto &value) { return value.values.size() == 4; }); };
+			{ return std::all_of(series.begin(), series.end(), [](const auto &value)
+				{ return value.values.size() == (value.is_static ? 1 : 4); }); };
 		check(aligned(result.scalars) && aligned(result.vectors) && aligned(result.texts) && aligned(result.arrays),
-			"All registered histories must have exactly one sample per timestep.");
+			"Histories must align with time; constant configuration must have one sample.");
+	}
+
+	void test_configuration_storage()
+	{
+		std::vector<Entity> entities{ entity(1) };
+		entities[0].belief.params.process_noise(0, 0) = std::numeric_limits<double>::quiet_NaN();
+		Result result;
+		Logger logger(entities, result);
+		logger.log(entities, 0.0);
+		logger.log(entities, 1.0);
+		const auto &mass = find(result.scalars, 1, "entity", "mass");
+		const auto &noise = find(result.arrays, 1, "belief", "params/process_noise");
+		check(mass.is_static && mass.values == std::vector<double>{ 1.0 } &&
+			noise.is_static && noise.values.size() == 1,
+			"Constant scalar and array configuration must be stored once, including repeated NaNs.");
+		check(!find(result.scalars, 1, "entity", "active").is_static &&
+			find(result.scalars, 1, "entity", "active").values.size() == 2 &&
+			find(result.vectors, 1, "kinematics", "position").values.size() == 2,
+			"Unchanged state still needs a complete timeline for playback.");
+
+		const double changed_mass = std::nextafter(1.0, 2.0);
+		entities[0].mass = changed_mass;
+		entities[0].display_name = "Changed";
+		entities[0].belief.params.process_noise(0, 1) = 2.0;
+		logger.log(entities, 2.0);
+		// Result collections may reallocate when fields appear; reacquire references.
+		const auto &changed = find(result.scalars, 1, "entity", "mass");
+		const auto &changed_noise = find(result.arrays, 1, "belief", "params/process_noise");
+		check(!changed.is_static && changed.values == std::vector<double>{ 1.0, 1.0, changed_mass } &&
+			!changed_noise.is_static && changed_noise.values.size() == 3 &&
+			changed_noise.values[0]->values[1] == Complex{ 0, 0 } &&
+			changed_noise.values[2]->values[1] == Complex{ 2, 0 },
+			"Configuration changes must restore the exact full history and preserve earlier array snapshots.");
+		check(find(result.texts, 1, "entity", "display_name").values ==
+			std::vector<std::optional<std::string>>{ "Entity 1", "Entity 1", "Changed" },
+			"Changing text configuration must restore the preceding values.");
+
+		logger.log({}, 3.0);
+		logger.log(entities, 4.0);
+		const auto &key = find(result.texts, 1, "entity", "key");
+		check(!key.is_static && key.values.size() == 5 && !key.values[3] && key.values[4] == "entity_1",
+			"Disappearing configuration must retain the missing interval when it returns.");
+		entities.push_back(entity(2));
+		logger.log(entities, 5.0);
+		const auto &late = find(result.scalars, 2, "entity", "mass");
+		check(!late.is_static && late.values.size() == 6 && std::isnan(late.values[0]) && late.values[5] == 1.0,
+			"Late configuration must retain missing samples before its first appearance.");
 	}
 
 	void test_component_presence_and_names()
@@ -251,6 +299,7 @@ int main()
 	try
 	{
 		test_entity_component_histories();
+		test_configuration_storage();
 		test_component_presence_and_names();
 		test_invalid_identities_and_times();
 		test_rejected_entity_registration();

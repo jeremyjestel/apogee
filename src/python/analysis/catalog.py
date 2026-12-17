@@ -1,6 +1,7 @@
 """Small normalized contract between bound simulation results and Qt renderers."""
 
 from dataclasses import dataclass, replace
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -64,10 +65,11 @@ class AnalysisProduct:
     group: str = ""
     order: int = 0
     sequence: int = 0
-    samples: tuple[np.ndarray | None, ...] = ()
+    samples: Sequence[np.ndarray | None] = ()
     coordinate_frame: str = ""
     sample_axes: tuple[tuple[AxisData, AxisData] | None, ...] = ()
     sample_x_limits: tuple[tuple[float, float] | None, ...] = ()
+    is_static: bool = False
 
     @property
     def entity_id(self):
@@ -100,6 +102,57 @@ def _array(values):
     array = np.array(values, dtype=np.float64, copy=True)
     array.setflags(write=False)
     return array
+
+
+def _array_sample(sample):
+    if sample is None:
+        return None
+    shape = (int(sample.rows), int(sample.columns))
+    values = np.array(sample.values, dtype=np.complex128, copy=True)
+    if min(shape) < 0 or values.ndim != 1 or values.size != shape[0] * shape[1]:
+        raise ValueError("Array history sample dimensions do not match")
+    values = values.reshape(shape)
+    values.setflags(write=False)
+    return values
+
+
+class ArrayFrames(Sequence):
+    """Keep native frame handles and convert only the last requested frame.
+
+    Completed native results stay read-only while a catalog uses them. Python
+    fixtures retain snapshot ownership by copying their mutable inputs here.
+    """
+
+    def __init__(self, samples):
+        self.shapes = tuple(
+            None if sample is None else (int(sample.rows), int(sample.columns))
+            for sample in samples
+        )
+        self._samples = tuple(
+            sample if sample is None or callable(getattr(sample, "to_numpy", None))
+            else _array_sample(sample)
+            for sample in samples
+        )
+        self._cached_index = None
+        self._cached_value = None
+
+    def __len__(self):
+        return len(self._samples)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return tuple(self[i] for i in range(*index.indices(len(self))))
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        if index != self._cached_index:
+            sample = self._samples[index]
+            self._cached_value = sample.to_numpy() if callable(
+                getattr(sample, "to_numpy", None)
+            ) else sample
+            self._cached_index = index
+        return self._cached_value
 
 
 def _axis(axis):
@@ -239,12 +292,16 @@ def _history_products(result, entities, sequence):
             if axis is None or axis.kind not in {"time", "sequence"}:
                 raise ValueError(f"History {item.system}/{item.key} requires a timeline axis")
             samples = tuple(item.values)
-            if len(samples) != len(axis.values):
+            is_static = bool(getattr(item, "is_static", False))
+            if len(samples) != (1 if is_static else len(axis.values)):
                 raise ValueError(f"History {item.system}/{item.key} does not match {axis.key}")
             if not samples:
                 continue
+            if is_static:
+                axis = AxisData("", "Configuration", "", "static", _array([0]))
             base = _base(
-                item, entities, CURVE, sequence, axes=(axis,), value_unit=str(item.unit)
+                item, entities, CURVE, sequence, axes=(axis,), value_unit=str(item.unit),
+                is_static=is_static,
             )
             base = replace(base, key=f"history/{item.key}")
             if collection == "scalars":
@@ -272,18 +329,7 @@ def _history_products(result, entities, sequence):
                 yield replace(base, kind=METRIC_TABLE, metrics=(metric,))
                 sequence += 1
             else:
-                arrays = []
-                for sample in samples:
-                    if sample is None:
-                        arrays.append(None)
-                        continue
-                    shape = (int(sample.rows), int(sample.columns))
-                    values = np.array(sample.values, dtype=np.complex128, copy=True)
-                    if min(shape) < 0 or values.ndim != 1 or values.size != shape[0] * shape[1]:
-                        raise ValueError(f"Array history {item.key} sample dimensions do not match")
-                    values = values.reshape(shape)
-                    values.setflags(write=False)
-                    arrays.append(values)
+                arrays = ArrayFrames(samples)
                 kind, name = ARRAY_SERIES, base.name
                 sample_axes, sample_x_limits = (), ()
                 if base.system == "radars":
@@ -294,28 +340,29 @@ def _history_products(result, entities, sequence):
                     elif str(item.key).endswith("/state/range_velocity_map"):
                         kind, name = RANGE_VELOCITY_MAP, "Range–Velocity Map"
                         sample_axes, sample_x_limits = _range_velocity_axes(
-                            item, arrays, radar_parameters
+                            item, arrays.shapes, radar_parameters
                         )
                 yield replace(
                     base, kind=kind, name=name,
-                    samples=tuple(arrays), sample_axes=sample_axes,
+                    samples=arrays, sample_axes=sample_axes,
                     sample_x_limits=sample_x_limits,
                 )
                 sequence += 1
 
 
-def _range_velocity_axes(item, samples, parameters):
+def _range_velocity_axes(item, shapes, parameters):
     prefix = item.key.removesuffix("/state/range_velocity_map")
     axes, limits = [], []
-    for index, sample in enumerate(samples):
-        if sample is None or not sample.size:
+    for index, shape in enumerate(shapes):
+        if shape is None or not all(shape):
             axes.append(None)
             limits.append(None)
             continue
         def parameter(name):
-            return parameters[(item.entity_id, f"{prefix}/params/{name}")][index]
+            values = parameters[(item.entity_id, f"{prefix}/params/{name}")]
+            return values[0 if len(values) == 1 else index]
 
-        rows, columns = sample.shape
+        rows, columns = shape
         wavelength = parameter("wavelength_m")
         pri = parameter("pri_s")
         velocity = (np.arange(columns) - columns // 2) * wavelength / (2 * columns * pri)
@@ -336,6 +383,7 @@ def _description_products(entities, products):
     for product in products:
         field = product.key.removeprefix("history/")
         candidate = product.entity is not None and product.key.startswith("history/") and (
+            product.is_static or
             product.system == "entity" and field in ENTITY_CONFIGURATION
             or product.system == "radars" and (
                 "/params/" in field or field.endswith("/name")
@@ -389,7 +437,7 @@ def _description_products(entities, products):
 
 
 def build_analysis_catalog(result):
-    """Copy each bound result collection once and prepare renderer-ready arrays."""
+    """Normalize results, retaining native array frames for on-demand conversion."""
 
     entity_items = tuple(result.entities)
     entities = tuple(
